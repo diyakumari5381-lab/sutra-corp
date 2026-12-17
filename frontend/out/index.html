@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#050914" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="apple-touch-icon" href="/icons/icon-192.png" />
+  <title>SUTRA-Corp | L6 Natural Chat &amp; Zero-Token Cloud Engine (Port 7860)</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand-row">
+        <div class="brand-badge">SC</div>
+        <div>
+          <div style="font-weight:800;font-size:16px;">SUTRA-Corp &middot; L6 Natural Chat &amp; Zero-Token Cloud Engine</div>
+          <div style="font-size:12px;color:var(--muted);">
+            PRANA-M + SUTRA-10M &bull; Zero External LLM APIs &bull; Process RAM &lt;500 MB Media Gate &bull; SUTRA_DATA_VAULT
+          </div>
+        </div>
+      </div>
+
+      <div class="controls-row">
+        <span class="pill ok" id="hdr-watchdog">Watchdog: CONNECTING</span>
+        <span class="pill info mono" id="hdr-graph">Nodes: 0 | Dups Blocked: 0 | Media: 0</span>
+        <span class="pill ok mono" id="hdr-zero-api">Port 7860 &bull; 0 External APIs</span>
+        <span class="pill ok mono" id="hdr-tier">Tier: PRO / ENT</span>
+      </div>
+
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;width:100%;padding-top:8px;border-top:1px solid rgba(30,45,77,0.7);">
+        <label for="top-cloud-url" style="font-size:12px;color:var(--muted);font-weight:600;">Online Server URL:</label>
+        <input id="top-cloud-url" value="" placeholder="https://your-space.hf.space or http://127.0.0.1:7860" style="flex:1;min-width:180px;padding:6px 10px;font-size:12px;" />
+        <button type="button" class="btn btn-primary" id="top-cloud-save" style="padding:6px 12px;font-size:12px;">Save &amp; Connect</button>
+        <span class="pill info mono" id="top-cloud-status" style="font-size:11px;">Same-Origin Ready</span>
+      </div>
+    </header>
+
+    <div id="hdr-evening-banner" style="display:none;margin-bottom:12px;"></div>
+
+    <nav class="nav-tabs" id="nav-tabs">
+      <button class="tab-btn active" data-screen="chat">1. Natural Chat &amp; Camera Scan</button>
+      <button class="tab-btn" data-screen="vault">2. Vault, Duplicates &amp; Conflicts</button>
+      <button class="tab-btn" data-screen="workers">3. 24x7 Research, Self-Practice &amp; Evening Report</button>
+      <button class="tab-btn" data-screen="lab3d">4. 3D Engineering Lab</button>
+      <button class="tab-btn" data-screen="media">5. Image &amp; Video Retention (RAM &lt;500MB)</button>
+      <button class="tab-btn" data-screen="tiers">6. Access Tiers &amp; Cloud Port 7860</button>
+    </nav>
+
+    <main id="screen-root"></main>
+  </div>
+
+  <script src="/three.min.js"></script>
+  <script src="/OrbitControls.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
