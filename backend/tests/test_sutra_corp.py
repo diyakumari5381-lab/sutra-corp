@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import base64
 import io
+import os
 import shutil
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 from PIL import Image, ImageDraw
 
@@ -186,6 +188,110 @@ class TestSutraCorpBackend(unittest.TestCase):
         self.rt.handle_fact_upsert({"subject": "water_h2o", "value": 18.015, "unit": "COUNT", "source_tier": "VERIFIED_FEED"})
         _, r_h20 = self.rt.handle_chat({"query": "H20 formula", "session_id": "persist_s1"})
         self.assertEqual(r_h20["status"], "UNIQUE_VERIFIED")
+
+    def test_5_router_celsius_watchdog_smtp_and_expanded_research(self) -> None:
+        from app.core.open_data_router import extract_clean_topic, is_weather_query
+        from app.workers.background_workers import KNOWLEDGE_TOPIC_QUEUE, SCIENCE_TOPIC_QUEUE
+
+        # 1a. Weather word gating & Hinglish stopword stripping
+        self.assertFalse(is_weather_query("Delhi kha hai"))
+        self.assertFalse(is_weather_query("Torpa kha hai"))
+        self.assertTrue(is_weather_query("delhi weather"))
+        self.assertTrue(is_weather_query("Torpa temp"))
+        self.assertTrue(is_weather_query("Ranchi barish"))
+        self.assertEqual(extract_clean_topic("Delhi kha hai"), "Delhi")
+        self.assertEqual(extract_clean_topic("Torpa kha hai"), "Torpa")
+
+        # 1b. Weather returns CELSIUS (never KELVIN) & location query does NOT collide with weather_delhi
+        def fake_http_json(url: str, timeout: float = 4.5):
+            if "geocoding-api.open-meteo.com" in url:
+                return {"results": [{"latitude": 28.6139, "longitude": 77.2090, "name": "Delhi", "country": "India"}]}
+            if "api.open-meteo.com" in url:
+                return {"current": {"temperature_2m": 31.4, "relative_humidity_2m": 44, "wind_speed_10m": 8.2, "weather_code": 1}}
+            if url.endswith("/page/summary/Delhi"):
+                return {"type": "standard", "title": "Delhi", "extract": "Delhi is a city and national capital territory of India."}
+            if url.endswith("/page/summary/Torpa"):
+                return {"type": "disambiguation", "title": "Torpa", "extract": "Torpa may refer to several places."}
+            if "list=search" in url and "Torpa" in url:
+                return {"query": {"search": [{"title": "Torpa, Jharkhand"}]}}
+            if "Torpa%2C_Jharkhand" in url or "Torpa,_Jharkhand" in url:
+                return {"type": "standard", "title": "Torpa, Jharkhand", "extract": "Torpa is a community development block in Khunti district, Jharkhand, India."}
+            return None
+
+        with patch("app.core.open_data_router._http_get_json", side_effect=fake_http_json):
+            _, wx = self.rt.handle_chat({"query": "Delhi weather", "tier": "PRO_ENTERPRISE"})
+            self.assertEqual(wx["status"], "UNIQUE_VERIFIED")
+            self.assertEqual(wx["unit"], "CELSIUS")
+
+            _, delhi_loc = self.rt.handle_chat({"query": "Delhi kha hai", "tier": "PRO_ENTERPRISE"})
+            self.assertEqual(delhi_loc["status"], "UNIQUE_VERIFIED")
+            self.assertIn("capital territory", delhi_loc["answer_text"])
+
+            _, torpa_loc = self.rt.handle_chat({"query": "Torpa kha hai", "tier": "PRO_ENTERPRISE"})
+            self.assertEqual(torpa_loc["status"], "UNIQUE_VERIFIED")
+            self.assertIn("Khunti district", torpa_loc["answer_text"])
+
+        # 1c. Watchdog stays HEALTHY with 0 spurious restarts under < 350 MB RAM
+        tmp_wd = Path(tempfile.mkdtemp(prefix="sutra_wd_test_"))
+        rt_wd = SutraCorpRuntime(data_dir=tmp_wd, start_threads=True)
+        try:
+            snap1 = rt_wd.watchdog.check_now()
+            self.assertEqual(snap1["status"], "HEALTHY")
+            self.assertLess(snap1["rss_mb"], 350.0)
+            self.assertEqual(snap1["total_auto_restarts"], 0)
+
+            # Even if a worker heartbeat hasn't ticked for 25s (e.g. 24s NewsHarvester cadence), no restart loop
+            rt_wd.workers.workers["NewsHarvester"].last_heartbeat -= 25.0
+            snap2 = rt_wd.watchdog.check_now()
+            self.assertEqual(snap2["total_auto_restarts"], 0)
+            self.assertEqual(snap2["status"], "HEALTHY")
+
+            # Explicit crash simulation still recovers properly
+            rt_wd.workers.simulate_crash("SelfPracticeEngine")
+            snap3 = rt_wd.watchdog.check_now()
+            self.assertEqual(snap3["total_auto_restarts"], 1)
+        finally:
+            rt_wd.shutdown()
+            shutil.rmtree(tmp_wd, ignore_errors=True)
+
+        # 2. Evening Report Optional SMTP Email (graceful skip when unset, sends when set)
+        with patch.dict(os.environ, {}, clear=True):
+            eve_skip = self.rt.handle_evening_report_generate(trigger_mode="MANUAL_ON_DEMAND")
+            self.assertFalse(eve_skip["email_delivery"]["sent"])
+            self.assertEqual(eve_skip["email_delivery"]["status"], "SKIPPED_MISSING_ENV")
+
+        smtp_env = {
+            "SMTP_HOST": "smtp.gmail.com",
+            "SMTP_PORT": "587",
+            "SMTP_USER": "sutra.bot@gmail.com",
+            "SMTP_PASS": "app-pass-1234",
+            "REPORT_TO_EMAIL": "owner@example.com",
+        }
+        mock_srv = MagicMock()
+        mock_ctx = MagicMock()
+        mock_ctx.__enter__.return_value = mock_srv
+        mock_ctx.__exit__.return_value = False
+        with patch.dict(os.environ, smtp_env, clear=True), patch("app.workers.evening_report.smtplib.SMTP", return_value=mock_ctx) as smtp_cls:
+            eve_sent = self.rt.handle_evening_report_generate(trigger_mode="AUTO_18_00_SCHEDULE")
+            self.assertTrue(eve_sent["email_delivery"]["sent"])
+            self.assertEqual(eve_sent["email_delivery"]["status"], "SENT")
+            smtp_cls.assert_called_once_with("smtp.gmail.com", 587, timeout=12.0)
+            mock_srv.starttls.assert_called_once()
+            mock_srv.login.assert_called_once_with("sutra.bot@gmail.com", "app-pass-1234")
+            mock_srv.send_message.assert_called_once()
+
+        # 4. Expanded rotating topic queues + SelfPracticeEngine cross-linking into CSR graph edges
+        sci_domains = {e.get("domain") for e in SCIENCE_TOPIC_QUEUE}
+        kn_domains = {e.get("domain") for e in KNOWLEDGE_TOPIC_QUEUE}
+        self.assertTrue({"Physics", "Chemistry", "Biology", "ComputerScience"}.issubset(sci_domains))
+        self.assertTrue({"JharkhandDistrict", "IndianHistory", "Geography"}.issubset(kn_domains))
+
+        self.rt.handle_fact_upsert({"subject": "khunti_jharkhand_elev", "value": 611, "unit": "M", "source_tier": "VERIFIED_FEED", "summary": "Khunti district in Jharkhand plateau"})
+        self.rt.handle_fact_upsert({"subject": "ranchi_jharkhand_elev", "value": 651, "unit": "M", "source_tier": "VERIFIED_FEED", "summary": "Ranchi district in Jharkhand plateau"})
+        edges_before = self.rt.vault.edge_count
+        sp_out = self.rt.workers.run_self_practice_once(tier="PRO_ENTERPRISE")
+        self.assertGreater(self.rt.vault.edge_count, edges_before)
+        self.assertGreaterEqual(len(sp_out["self_practice"]["cross_links_created"]), 1)
 
 
 if __name__ == "__main__":

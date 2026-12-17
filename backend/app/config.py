@@ -61,6 +61,13 @@ WATCHDOG_INTERVAL_S: float = 4.0
 ZERO_EXTERNAL_API_LOCK: bool = True
 EVENING_REPORT_HOUR: int = 18  # 6:00 PM local time automatic daily Evening Report trigger
 
+# Optional Free SMTP Evening Report Email Delivery (Python built-in smtplib, e.g. Gmail SMTP)
+SMTP_HOST: str = os.environ.get("SMTP_HOST", "").strip()
+SMTP_PORT: int = int(os.environ.get("SMTP_PORT") or "587")
+SMTP_USER: str = os.environ.get("SMTP_USER", "").strip()
+SMTP_PASS: str = os.environ.get("SMTP_PASS", "").strip()
+REPORT_TO_EMAIL: str = os.environ.get("REPORT_TO_EMAIL", "").strip()
+
 # Trail retention
 MAX_ROLLBACK_LOG: int = 256
 MAX_CONFLICT_LOG: int = 256

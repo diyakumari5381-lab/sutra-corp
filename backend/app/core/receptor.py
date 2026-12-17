@@ -76,7 +76,12 @@ class ReceptorOutput:
         }
 
 
-_QUERY_STOPWORDS = frozenset({"what", "is", "are", "the", "a", "an", "tell", "me", "find", "show", "give", "please", "whats"})
+_QUERY_STOPWORDS = frozenset({
+    "what", "where", "who", "when", "why", "how", "is", "are", "was", "were",
+    "the", "a", "an", "tell", "me", "find", "show", "give", "please", "whats",
+    "kha", "kaha", "kahan", "kidhar", "kaun", "kon", "kab", "kaise",
+    "hai", "hain", "kya", "ka", "ki", "ke", "ko", "se", "me", "mein", "batao", "bataiye",
+})
 
 
 def compute_whitened_simhash_256(text: str) -> tuple[np.ndarray, list[str]]:

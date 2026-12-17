@@ -33,6 +33,7 @@ SI_DIMENSIONS: dict[int, tuple[str, tuple[int, int, int, int, int, int, int, int
     20: ("PASCAL",    (-1, 1, -2, 0, 0, 0, 0, 0)),
     21: ("USD_PER_HR",(0, 0, -1, 0, 0, 0, 0, 1)),
     22: ("COUNT",     (0, 0, 0, 0, 0, 0, 0, 0)),
+    23: ("CELSIUS",   (0, 0, 0, 0, 1, 0, 0, 0)),
 }
 
 NAME_TO_SI_ID: dict[str, int] = {meta[0]: uid for uid, meta in SI_DIMENSIONS.items()}
@@ -59,9 +60,10 @@ ALIASES: dict[str, str] = {
     "ampere": "AMP",
     "k": "KELVIN",
     "kelvin": "KELVIN",
-    "c": "KELVIN",
-    "degc": "KELVIN",
-    "celsius": "KELVIN",
+    "c": "CELSIUS",
+    "degc": "CELSIUS",
+    "celsius": "CELSIUS",
+    "°c": "CELSIUS",
     "mol": "MOL",
     "cd": "CD",
     "$": "USD",
@@ -102,7 +104,9 @@ ALIASES: dict[str, str] = {
     "$/hr": "USD_PER_HR",
     "count": "COUNT",
 }
-EXP_TO_SI_ID: dict[tuple[int, ...], int] = {meta[1]: uid for uid, meta in SI_DIMENSIONS.items()}
+EXP_TO_SI_ID: dict[tuple[int, ...], int] = {
+    meta[1]: uid for uid, meta in SI_DIMENSIONS.items() if meta[0] != "CELSIUS"
+}
 
 
 def normalize_unit_name(raw: str) -> str:

@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api';
+import ZeroApiDiagramStudio from './ZeroApiDiagramStudio';
 
 const PRESET_QUERIES = [
   { label: 'Greeting: Namaste', q: 'namaste' },
@@ -33,6 +34,9 @@ export default function ChatVoiceConsole({ activeTier, health, onDataChanged }) 
   const [messages, setMessages] = useState([]);
   const [selectedTrace, setSelectedTrace] = useState(null);
   const [voiceNote, setVoiceNote] = useState('');
+  const [showStudio, setShowStudio] = useState(false);
+  const [studioTitle, setStudioTitle] = useState('SUTRA-10M Dual-Path Flow');
+  const [studioSpec, setStudioSpec] = useState('User Query -> L6 NL Parser -> 16384 SimHash -> SI8 XOR Lock');
   const chatScrollRef = useRef(null);
 
   useEffect(() => {
@@ -129,6 +133,10 @@ export default function ChatVoiceConsole({ activeTier, health, onDataChanged }) 
     setMessages((prev) => [...prev, entry]);
     if (entry.trace && Object.keys(entry.trace).length > 0) {
       setSelectedTrace(entry.trace);
+    }
+    if (data.detected_formula || entry.text) {
+      setStudioTitle(`Chat: ${trimmed.slice(0, 36)}`);
+      setStudioSpec(data.detected_formula || `${trimmed} -> ${data.status} -> ${data.exact_value ?? 'Verified'}`);
     }
     setBusy(false);
     if (onDataChanged) onDataChanged();
@@ -372,6 +380,9 @@ export default function ChatVoiceConsole({ activeTier, health, onDataChanged }) 
           <button type="button" className="btn" onClick={quickChatVideoScan}>
             Live Video Scan (RAM &lt; 500 MB)
           </button>
+          <button type="button" className="btn btn-primary" onClick={() => setShowStudio((v) => !v)}>
+            {showStudio ? 'Hide Diagram Studio' : 'Diagram / Plot Studio (0-API)'}
+          </button>
         </div>
 
         {voiceNote && <div style={{ fontSize: 11.5, color: 'var(--amber)', marginBottom: 8 }}>{voiceNote}</div>}
@@ -490,6 +501,16 @@ export default function ChatVoiceConsole({ activeTier, health, onDataChanged }) 
         )}
       </div>
     </div>
+    {showStudio && (
+      <div style={{ marginTop: 14 }}>
+        <ZeroApiDiagramStudio
+          defaultTitle={studioTitle}
+          defaultSpec={studioSpec}
+          activeTier={activeTier}
+          onVaultSaved={onDataChanged}
+        />
+      </div>
+    )}
     </div>
   );
 }

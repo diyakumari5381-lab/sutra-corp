@@ -1,11 +1,100 @@
-"""Automatic Daily Evening Summary Report Generator (Shaam Ki Report) + JSON/Markdown Export."""
+"""Automatic Daily Evening Summary Report Generator (Shaam Ki Report) + JSON/Markdown Export + Free SMTP Email."""
 from __future__ import annotations
 
 import datetime as dt
+from email.message import EmailMessage
+import logging
+import os
+import smtplib
 import time
 from typing import Any
 
 from app.core.vault_router import MemoryMappedVaultRouter
+
+logger = logging.getLogger("sutra.evening_report")
+
+
+def send_evening_report_email(report: dict[str, Any]) -> dict[str, Any]:
+    """
+    Optionally emails the Evening Summary Report via Python's built-in smtplib (e.g. Gmail SMTP).
+    Reads SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, and REPORT_TO_EMAIL from environment variables.
+    Fails gracefully with a log message if env vars are missing or delivery fails.
+    """
+    smtp_host = os.environ.get("SMTP_HOST", "").strip()
+    smtp_port_raw = os.environ.get("SMTP_PORT", "").strip()
+    smtp_user = os.environ.get("SMTP_USER", "").strip()
+    smtp_pass = os.environ.get("SMTP_PASS", "").strip()
+    report_to = os.environ.get("REPORT_TO_EMAIL", "").strip()
+
+    missing = [
+        name
+        for name, val in (
+            ("SMTP_HOST", smtp_host),
+            ("SMTP_PORT", smtp_port_raw),
+            ("SMTP_USER", smtp_user),
+            ("SMTP_PASS", smtp_pass),
+            ("REPORT_TO_EMAIL", report_to),
+        )
+        if not val
+    ]
+    if missing:
+        msg = f"Evening report SMTP email skipped: missing environment variable(s): {', '.join(missing)}"
+        logger.info(msg)
+        return {"sent": False, "status": "SKIPPED_MISSING_ENV", "missing": missing, "message": msg}
+
+    try:
+        smtp_port = int(smtp_port_raw)
+    except ValueError:
+        msg = f"Evening report SMTP email skipped: invalid SMTP_PORT '{smtp_port_raw}'"
+        logger.warning(msg)
+        return {"sent": False, "status": "FAILED_INVALID_PORT", "message": msg}
+
+    recipients = [addr.strip() for addr in report_to.split(",") if addr.strip()]
+    if not recipients:
+        msg = "Evening report SMTP email skipped: REPORT_TO_EMAIL has no valid recipient"
+        logger.info(msg)
+        return {"sent": False, "status": "SKIPPED_MISSING_ENV", "missing": ["REPORT_TO_EMAIL"], "message": msg}
+
+    md_body = render_evening_report_markdown(report)
+    msg_obj = EmailMessage()
+    msg_obj["Subject"] = f"SUTRA-Corp Evening Report ({report.get('date')}) - {report.get('report_id')}"
+    msg_obj["From"] = smtp_user
+    msg_obj["To"] = ", ".join(recipients)
+    msg_obj.set_content(f"{report.get('headline', '')}\n\n{md_body}")
+
+    try:
+        if smtp_port == 465:
+            with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=12.0) as server:
+                server.ehlo()
+                server.login(smtp_user, smtp_pass)
+                server.send_message(msg_obj)
+        else:
+            with smtplib.SMTP(smtp_host, smtp_port, timeout=12.0) as server:
+                server.ehlo()
+                server.starttls()
+                server.ehlo()
+                server.login(smtp_user, smtp_pass)
+                server.send_message(msg_obj)
+        ok_msg = f"Evening report emailed via {smtp_host}:{smtp_port} to {', '.join(recipients)}"
+        logger.info(ok_msg)
+        return {
+            "sent": True,
+            "status": "SENT",
+            "host": smtp_host,
+            "port": smtp_port,
+            "to": recipients,
+            "message": ok_msg,
+        }
+    except Exception as exc:
+        err_msg = f"Evening report SMTP email failed gracefully ({smtp_host}:{smtp_port}): {exc}"
+        logger.warning(err_msg)
+        return {
+            "sent": False,
+            "status": "FAILED",
+            "host": smtp_host,
+            "port": smtp_port,
+            "message": err_msg,
+        }
 
 
 def generate_evening_report(
@@ -13,6 +102,7 @@ def generate_evening_report(
     workers_snapshot: dict[str, Any],
     watchdog_snapshot: dict[str, Any],
     trigger_mode: str = "MANUAL_ON_DEMAND",
+    send_email: bool = True,
 ) -> dict[str, Any]:
     """
     Compiles the daily Evening Summary Report covering today's unique verified facts,
@@ -118,6 +208,11 @@ def generate_evening_report(
         },
     }
 
+    if send_email:
+        report["email_delivery"] = send_evening_report_email(report)
+    else:
+        report["email_delivery"] = {"sent": False, "status": "SKIPPED_DISABLED", "message": "Email delivery disabled for export."}
+
     with vault.lock:
         vault.evening_reports.append(report)
         vault._save_meta()
@@ -165,11 +260,13 @@ def render_evening_report_markdown(report: dict[str, Any]) -> str:
     else:
         lines.append("- No invalid trials logged yet.")
 
+    email_info = report.get("email_delivery") or {}
     lines.extend([
         "",
         "## Server Health & Process Footprint",
         f"- **Watchdog Status:** {hp.get('watchdog_status', 'HEALTHY')}",
         f"- **SUTRA Process RSS:** {hp.get('rss_mb', 0)} MB / {hp.get('rss_limit_mb', 480)} MB",
         f"- **Last Latency:** {hp.get('last_latency_ms', 0)} ms | **Thermal:** {hp.get('thermal_c', 35)} C",
+        f"- **SMTP Email Delivery:** {email_info.get('status', 'NOT_RUN')} ({email_info.get('message', '')})",
     ])
     return "\n".join(lines) + "\n"

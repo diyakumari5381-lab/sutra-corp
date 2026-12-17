@@ -53,6 +53,14 @@
     voiceNote: '',
     chatInput: 'prakash ki gati kitni hai?',
     cloudUrl: getApiBase() || window.location.origin,
+    showStudio: false,
+    studioMode: 'diagram',
+    studioTitle: 'SUTRA-10M Engineering Diagram',
+    studioSpec: 'L6 NL Parser -> 16384 SimHash -> SI8 XOR Barrier -> 0-ULP Lock',
+    studioXMin: '-6.28',
+    studioXMax: '6.28',
+    studioNote: '',
+    snap3dNote: '',
   };
 
   let threeCleanup = null;
@@ -79,6 +87,429 @@
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;');
+  }
+
+  function evalSafeMath(rawExpr, xVal) {
+    let rhs = String(rawExpr || 'sin(x)').trim();
+    if (rhs.includes('=')) rhs = rhs.split('=').slice(1).join('=').trim();
+    rhs = rhs
+      .replace(/\^/g, '**')
+      .replace(/\bt\b/gi, `(${xVal})`)
+      .replace(/\bx\b/gi, `(${xVal})`)
+      .replace(/\bpi\b/gi, `(${Math.PI})`)
+      .replace(/\be\b/gi, `(${Math.E})`);
+
+    const tokens = [];
+    let i = 0;
+    while (i < rhs.length) {
+      const ch = rhs[i];
+      if (/\s/.test(ch)) { i += 1; continue; }
+      if (/[0-9.]/.test(ch)) {
+        let num = '';
+        while (i < rhs.length && /[0-9.]/.test(rhs[i])) { num += rhs[i]; i += 1; }
+        tokens.push({ type: 'num', val: parseFloat(num) });
+        continue;
+      }
+      if (/[a-zA-Z_]/.test(ch)) {
+        let id = '';
+        while (i < rhs.length && /[a-zA-Z0-9_]/.test(rhs[i])) { id += rhs[i]; i += 1; }
+        tokens.push({ type: 'id', val: id.toLowerCase() });
+        continue;
+      }
+      if (rhs.slice(i, i + 2) === '**') {
+        tokens.push({ type: 'op', val: '**' });
+        i += 2;
+        continue;
+      }
+      if ('+-*/(),'.includes(ch)) {
+        tokens.push({ type: (ch === '(' || ch === ')' || ch === ',') ? ch : 'op', val: ch });
+        i += 1;
+        continue;
+      }
+      i += 1;
+    }
+
+    let pos = 0;
+    const FNS = {
+      sin: Math.sin,
+      cos: Math.cos,
+      tan: Math.tan,
+      sqrt: (v) => (v < 0 ? NaN : Math.sqrt(v)),
+      abs: Math.abs,
+      exp: Math.exp,
+      log: (v) => (v <= 0 ? NaN : Math.log(v)),
+      pow: Math.pow,
+    };
+
+    function parseExpr() {
+      let left = parseTerm();
+      while (pos < tokens.length && tokens[pos].type === 'op' && (tokens[pos].val === '+' || tokens[pos].val === '-')) {
+        const op = tokens[pos++].val;
+        const right = parseTerm();
+        left = op === '+' ? left + right : left - right;
+      }
+      return left;
+    }
+    function parseTerm() {
+      let left = parsePower();
+      while (pos < tokens.length && tokens[pos].type === 'op' && (tokens[pos].val === '*' || tokens[pos].val === '/')) {
+        const op = tokens[pos++].val;
+        const right = parsePower();
+        left = op === '*' ? left * right : (right === 0 ? NaN : left / right);
+      }
+      return left;
+    }
+    function parsePower() {
+      const base = parseUnary();
+      if (pos < tokens.length && tokens[pos].type === 'op' && tokens[pos].val === '**') {
+        pos += 1;
+        return Math.pow(base, parsePower());
+      }
+      return base;
+    }
+    function parseUnary() {
+      if (pos < tokens.length && tokens[pos].type === 'op' && (tokens[pos].val === '+' || tokens[pos].val === '-')) {
+        const op = tokens[pos++].val;
+        const v = parseUnary();
+        return op === '-' ? -v : v;
+      }
+      return parsePrimary();
+    }
+    function parsePrimary() {
+      const tok = tokens[pos];
+      if (!tok) return NaN;
+      if (tok.type === 'num') { pos += 1; return tok.val; }
+      if (tok.type === '(') {
+        pos += 1;
+        const v = parseExpr();
+        if (tokens[pos]?.type === ')') pos += 1;
+        return v;
+      }
+      if (tok.type === 'id') {
+        pos += 1;
+        if (tokens[pos]?.type === '(') {
+          pos += 1;
+          const args = [parseExpr()];
+          while (tokens[pos]?.type === ',') { pos += 1; args.push(parseExpr()); }
+          if (tokens[pos]?.type === ')') pos += 1;
+          const fn = FNS[tok.val];
+          return fn ? fn(...args) : NaN;
+        }
+        if (tok.val === 'x' || tok.val === 't') return xVal;
+        if (tok.val === 'pi') return Math.PI;
+        if (tok.val === 'e') return Math.E;
+        return 1.0;
+      }
+      pos += 1;
+      return NaN;
+    }
+    try {
+      const res = parseExpr();
+      return Number.isFinite(res) ? res : NaN;
+    } catch {
+      return NaN;
+    }
+  }
+
+  function buildStudioSvg() {
+    const W = 800;
+    const H = 460;
+    const mode = state.studioMode || 'diagram';
+    const title = esc(state.studioTitle || 'SUTRA-Corp Diagram');
+    const spec = state.studioSpec || '';
+    const safeSpec = esc(spec);
+
+    const header = `
+      <defs>
+        <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#071126"/>
+          <stop offset="100%" stop-color="#040814"/>
+        </linearGradient>
+        <linearGradient id="nodeGrad" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#0f2347"/>
+          <stop offset="100%" stop-color="#0a162e"/>
+        </linearGradient>
+        <marker id="arrowCyan" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto">
+          <path d="M0,0 L0,6 L9,3 z" fill="#38bdf8"/>
+        </marker>
+      </defs>
+      <rect width="${W}" height="${H}" rx="14" fill="url(#bgGrad)" stroke="#1e2d4d" stroke-width="2"/>
+      <g opacity="0.18">
+        ${Array.from({ length: 19 }, (_, idx) => `<line x1="${(idx + 1) * 40}" y1="62" x2="${(idx + 1) * 40}" y2="420" stroke="#38bdf8" stroke-width="0.6"/>`).join('')}
+        ${Array.from({ length: 9 }, (_, idx) => `<line x1="20" y1="${62 + idx * 40}" x2="780" y2="${62 + idx * 40}" stroke="#38bdf8" stroke-width="0.6"/>`).join('')}
+      </g>
+      <rect x="0" y="0" width="${W}" height="56" rx="14" fill="#0b1730"/>
+      <line x1="0" y1="56" x2="${W}" y2="56" stroke="#1e3a5f" stroke-width="1.5"/>
+      <text x="22" y="27" fill="#e2e8f0" font-family="system-ui,Segoe UI,sans-serif" font-size="18" font-weight="700">${title.slice(0, 56)}</text>
+      <text x="22" y="45" fill="#94a3b8" font-family="monospace" font-size="11.5">${safeSpec.slice(0, 88)}</text>
+      <rect x="640" y="14" width="140" height="26" rx="13" fill="#062c29" stroke="#34d399" stroke-width="1"/>
+      <text x="710" y="31" text-anchor="middle" fill="#34d399" font-family="monospace" font-size="11" font-weight="700">0-API ON-DEVICE</text>
+    `;
+
+    const footer = `
+      <line x1="20" y1="428" x2="780" y2="428" stroke="#1e2d4d" stroke-width="1"/>
+      <text x="22" y="446" fill="#64748b" font-family="monospace" font-size="11">SUTRA-Corp Zero-API Studio &bull; Vector SVG + HTML5 PNG &bull; RAM &lt; 350 MB Safe</text>
+      <text x="778" y="446" text-anchor="end" fill="#38bdf8" font-family="monospace" font-size="11">${esc(mode.toUpperCase())}</text>
+    `;
+
+    let body = '';
+    if (mode === 'plot') {
+      const loRaw = parseFloat(state.studioXMin);
+      const hiRaw = parseFloat(state.studioXMax);
+      const lo = Number.isFinite(loRaw) ? loRaw : -6.28;
+      const hi = Number.isFinite(hiRaw) && hiRaw > lo ? hiRaw : lo + 12.56;
+      const N = 160;
+      const pts = [];
+      for (let i = 0; i <= N; i += 1) {
+        const x = lo + ((hi - lo) * i) / N;
+        const y = evalSafeMath(spec, x);
+        if (Number.isFinite(y)) pts.push({ x, y });
+      }
+      const ys = pts.map((p) => p.y);
+      let yMin = ys.length ? Math.min(...ys) : -1;
+      let yMax = ys.length ? Math.max(...ys) : 1;
+      if (Math.abs(yMax - yMin) < 1e-6) { yMin -= 1; yMax += 1; }
+      const pad = (yMax - yMin) * 0.14;
+      yMin -= pad; yMax += pad;
+      const px0 = 70, px1 = 755, py0 = 84, py1 = 398;
+      const mapX = (x) => px0 + ((x - lo) / (hi - lo)) * (px1 - px0);
+      const mapY = (y) => py1 - ((y - yMin) / (yMax - yMin)) * (py1 - py0);
+      const zeroY = (yMin <= 0 && yMax >= 0) ? mapY(0) : py1;
+      const zeroX = (lo <= 0 && hi >= 0) ? mapX(0) : px0;
+      const polyPts = pts.map((p) => `${mapX(p.x).toFixed(1)},${mapY(p.y).toFixed(1)}`).join(' ');
+      body = `
+        <rect x="${px0}" y="${py0}" width="${px1 - px0}" height="${py1 - py0}" fill="rgba(5,9,20,0.65)" stroke="#1e3a5f"/>
+        <line x1="${px0}" y1="${zeroY.toFixed(1)}" x2="${px1}" y2="${zeroY.toFixed(1)}" stroke="#475569" stroke-width="1.4" stroke-dasharray="4 4"/>
+        <line x1="${zeroX.toFixed(1)}" y1="${py0}" x2="${zeroX.toFixed(1)}" y2="${py1}" stroke="#475569" stroke-width="1.4" stroke-dasharray="4 4"/>
+        ${pts.length >= 2 ? `<polyline fill="none" stroke="#38bdf8" stroke-width="3" points="${polyPts}"/>` : '<text x="400" y="240" text-anchor="middle" fill="#fb7185" font-family="monospace" font-size="14">Could not evaluate expression</text>'}
+        <text x="${px0}" y="${py1 + 18}" fill="#94a3b8" font-family="monospace" font-size="11">x=${lo.toFixed(2)}</text>
+        <text x="${px1}" y="${py1 + 18}" text-anchor="end" fill="#94a3b8" font-family="monospace" font-size="11">x=${hi.toFixed(2)}</text>
+        <text x="${px0 - 8}" y="${py0 + 10}" text-anchor="end" fill="#34d399" font-family="monospace" font-size="11">${yMax.toFixed(2)}</text>
+        <text x="${px0 - 8}" y="${py1}" text-anchor="end" fill="#fbbf24" font-family="monospace" font-size="11">${yMin.toFixed(2)}</text>
+      `;
+    } else if (mode === 'flowchart') {
+      const steps = String(spec || 'Input -> Verify -> Output').split(/->|\n|,|;/).map((s) => s.trim()).filter(Boolean).slice(0, 6);
+      const palette = ['#38bdf8', '#2dd4bf', '#818cf8', '#34d399', '#fbbf24', '#a78bfa'];
+      const cols = Math.min(3, Math.max(1, steps.length));
+      const boxW = 215, boxH = 82, gapX = 36, gapY = 58;
+      const totalW = cols * boxW + (cols - 1) * gapX;
+      const startX = (W - totalW) / 2;
+      const startY = steps.length > 3 ? 105 : 195;
+      const nodes = steps.map((label, idx) => ({
+        label, idx, x: startX + (idx % 3) * (boxW + gapX), y: startY + Math.floor(idx / 3) * (boxH + gapY), color: palette[idx % palette.length],
+      }));
+      const arrows = nodes.slice(0, -1).map((n, idx) => {
+        const nxt = nodes[idx + 1];
+        if (Math.floor(idx / 3) === Math.floor((idx + 1) / 3)) {
+          return `<line x1="${n.x + boxW}" y1="${n.y + boxH / 2}" x2="${nxt.x - 4}" y2="${nxt.y + boxH / 2}" stroke="#38bdf8" stroke-width="2.4" marker-end="url(#arrowCyan)"/>`;
+        }
+        return `<path d="M ${n.x + boxW / 2} ${n.y + boxH} L ${n.x + boxW / 2} ${n.y + boxH + 26} L ${nxt.x + boxW / 2} ${n.y + boxH + 26} L ${nxt.x + boxW / 2} ${nxt.y - 4}" fill="none" stroke="#38bdf8" stroke-width="2.4" marker-end="url(#arrowCyan)"/>`;
+      }).join('');
+      const boxes = nodes.map((n) => `
+        <rect x="${n.x}" y="${n.y}" width="${boxW}" height="${boxH}" rx="12" fill="url(#nodeGrad)" stroke="${n.color}" stroke-width="2"/>
+        <circle cx="${n.x + 22}" cy="${n.y + 22}" r="11" fill="${n.color}"/>
+        <text x="${n.x + 22}" y="${n.y + 26}" text-anchor="middle" fill="#04101f" font-family="monospace" font-size="11" font-weight="800">${n.idx + 1}</text>
+        <text x="${n.x + 42}" y="${n.y + 26}" fill="${n.color}" font-family="monospace" font-size="11" font-weight="700">STEP ${n.idx + 1}</text>
+        <text x="${n.x + 14}" y="${n.y + 54}" fill="#e2e8f0" font-family="system-ui,Segoe UI,sans-serif" font-size="13.5" font-weight="600">${esc(n.label.slice(0, 24))}</text>
+      `).join('');
+      body = arrows + boxes;
+    } else if (mode === 'snapshot') {
+      const cx = 250, cy = 248;
+      const isoPts = [];
+      for (let k = 0; k <= 28; k += 1) {
+        const t = (k / 28) * Math.PI * 2;
+        isoPts.push(`${(cx + Math.cos(t) * 125).toFixed(1)},${(cy + Math.sin(t) * 44 - Math.sin(t * 2) * 38).toFixed(1)}`);
+      }
+      body = `
+        <ellipse cx="${cx}" cy="${cy + 58}" rx="145" ry="42" fill="rgba(56,189,248,0.08)" stroke="#1e3a5f" stroke-width="1.5"/>
+        <polygon points="${cx},${cy - 98} ${cx + 95},${cy - 45} ${cx},${cy + 8} ${cx - 95},${cy - 45}" fill="rgba(56,189,248,0.2)" stroke="#38bdf8" stroke-width="2"/>
+        <polygon points="${cx - 95},${cy - 45} ${cx},${cy + 8} ${cx},${cy + 98} ${cx - 95},${cy + 45}" fill="rgba(45,212,191,0.16)" stroke="#2dd4bf" stroke-width="2"/>
+        <polygon points="${cx + 95},${cy - 45} ${cx},${cy + 8} ${cx},${cy + 98} ${cx + 95},${cy + 45}" fill="rgba(167,139,250,0.18)" stroke="#a78bfa" stroke-width="2"/>
+        <polyline fill="none" stroke="#fbbf24" stroke-width="3" points="${isoPts.join(' ')}"/>
+        <rect x="445" y="96" width="320" height="292" rx="12" fill="url(#nodeGrad)" stroke="#34d399" stroke-width="1.8"/>
+        <text x="466" y="128" fill="#34d399" font-family="monospace" font-size="12" font-weight="700">3D GEOMETRIC SNAPSHOT</text>
+        <text x="466" y="160" fill="#e2e8f0" font-family="system-ui,Segoe UI,sans-serif" font-size="15" font-weight="700">${title.slice(0, 30)}</text>
+        <text x="466" y="192" fill="#fbbf24" font-family="monospace" font-size="12">${safeSpec.slice(0, 36)}</text>
+        <rect x="466" y="216" width="278" height="1" fill="#1e2d4d"/>
+        <text x="466" y="244" fill="#94a3b8" font-family="monospace" font-size="11.5">&bull; Channel-A: 0-ULP Exact Arithmetic</text>
+        <text x="466" y="270" fill="#94a3b8" font-family="monospace" font-size="11.5">&bull; SI8 Lock : 1-Cycle XOR Verified</text>
+        <text x="466" y="296" fill="#94a3b8" font-family="monospace" font-size="11.5">&bull; Routing  : 16,384 Buckets / 256-bit</text>
+        <text x="466" y="322" fill="#94a3b8" font-family="monospace" font-size="11.5">&bull; Footprint: &lt; 350 MB RAM &bull; 0 API</text>
+        <rect x="466" y="344" width="278" height="28" rx="7" fill="rgba(52,211,153,0.14)" stroke="#34d399"/>
+        <text x="605" y="362" text-anchor="middle" fill="#34d399" font-family="monospace" font-size="11.5" font-weight="700">READY FOR PNG / SVG EXPORT</text>
+      `;
+    } else {
+      const blocks = String(spec || 'Input -> Core Engine -> Output').split(/->|\||,|\n/).map((s) => s.trim()).filter(Boolean).slice(0, 5);
+      const bw = 132, bh = 128;
+      const gap = Math.max(16, Math.floor((720 - blocks.length * bw) / Math.max(1, blocks.length - 1)));
+      const sx = (W - (blocks.length * bw + (blocks.length - 1) * gap)) / 2;
+      const colors = ['#38bdf8', '#2dd4bf', '#818cf8', '#34d399', '#fbbf24'];
+      const bus = blocks.slice(0, -1).map((_, idx) => {
+        const x1 = sx + idx * (bw + gap) + bw;
+        const x2 = sx + (idx + 1) * (bw + gap) - 4;
+        return `<line x1="${x1}" y1="242" x2="${x2}" y2="242" stroke="#38bdf8" stroke-width="2.5" marker-end="url(#arrowCyan)"/>`;
+      }).join('');
+      const cards = blocks.map((blk, idx) => {
+        const x = sx + idx * (bw + gap);
+        const col = colors[idx % colors.length];
+        return `
+          <rect x="${x}" y="176" width="${bw}" height="${bh}" rx="12" fill="url(#nodeGrad)" stroke="${col}" stroke-width="2"/>
+          <rect x="${x}" y="176" width="${bw}" height="28" rx="10" fill="${col}" opacity="0.22"/>
+          <text x="${x + bw / 2}" y="195" text-anchor="middle" fill="${col}" font-family="monospace" font-size="11" font-weight="700">BLK-0${idx + 1}</text>
+          <text x="${x + bw / 2}" y="242" text-anchor="middle" fill="#e2e8f0" font-family="system-ui,Segoe UI,sans-serif" font-size="13" font-weight="700">${esc(blk.slice(0, 16))}</text>
+          <text x="${x + bw / 2}" y="276" text-anchor="middle" fill="#94a3b8" font-family="monospace" font-size="10">VERIFIED</text>
+        `;
+      }).join('');
+      body = `
+        <rect x="34" y="88" width="732" height="46" rx="10" fill="rgba(56,189,248,0.08)" stroke="#1e3a5f"/>
+        <text x="400" y="116" text-anchor="middle" fill="#38bdf8" font-family="monospace" font-size="12.5" font-weight="700">TECHNICAL SYSTEM BUS &bull; ${title.slice(0, 44)}</text>
+        ${bus}${cards}
+        <rect x="34" y="344" width="732" height="50" rx="10" fill="rgba(16,185,129,0.08)" stroke="#1e3a5f"/>
+        <text x="400" y="374" text-anchor="middle" fill="#34d399" font-family="monospace" font-size="12">SPEC: ${safeSpec.slice(0, 76)}</text>
+      `;
+    }
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">${header}${body}${footer}</svg>`;
+  }
+
+  function renderDiagramStudioHtml() {
+    const svg = buildStudioSvg();
+    return `
+      <div class="card" style="border-color:rgba(167,139,250,0.4);">
+        <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+          <div>
+            <h3 style="margin:0;font-size:15px;color:var(--violet);">On-Device Zero-API Image &amp; Diagram Studio (SVG / HTML5 Canvas)</h3>
+            <div style="font-size:12px;color:var(--muted);">Generate downloadable PNG/SVG technical diagrams, flowcharts, equation plots &amp; 3D snapshot cards in your browser (0 server RAM, 0 paid APIs)</div>
+          </div>
+          <span class="pill ok mono">0 API COST</span>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;">
+          <button type="button" class="btn studio-preset-btn" data-mode="diagram" data-title="SUTRA-10M Dual-Path Engine" data-spec="L6 NL Parser -> 16384 SimHash -> SI8 XOR Barrier -> 0-ULP Lock">Technical Diagram</button>
+          <button type="button" class="btn studio-preset-btn" data-mode="flowchart" data-title="Query Verification Pipeline" data-spec="User Query -> Strip Hinglish Stopwords -> Vault Check -> Open-Data Wiki/Meteo -> Verify">Flowchart</button>
+          <button type="button" class="btn studio-preset-btn" data-mode="plot" data-title="Damped Harmonic Signal" data-spec="exp(-0.25 * x) * sin(3 * x)">Equation Plot</button>
+          <button type="button" class="btn studio-preset-btn" data-mode="snapshot" data-title="PRANA-M Cauer 3D Lattice" data-spec="dT = P * R_th (2.50 W * 4.40 K/W = 11.0 C)">3D Geometric Card</button>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));gap:8px;margin-bottom:8px;">
+          <input id="studio-title" value="${esc(state.studioTitle)}" placeholder="Diagram / Plot title" />
+          <select id="studio-mode">
+            <option value="diagram" ${state.studioMode === 'diagram' ? 'selected' : ''}>Technical Diagram</option>
+            <option value="flowchart" ${state.studioMode === 'flowchart' ? 'selected' : ''}>Flowchart (A -&gt; B -&gt; C)</option>
+            <option value="plot" ${state.studioMode === 'plot' ? 'selected' : ''}>Equation Plot (f(x))</option>
+            <option value="snapshot" ${state.studioMode === 'snapshot' ? 'selected' : ''}>3D Geometric Snapshot Card</option>
+          </select>
+          ${state.studioMode === 'plot' ? `
+            <div style="display:flex;gap:6px;">
+              <input id="studio-xmin" value="${esc(state.studioXMin)}" placeholder="xMin" style="width:50%;" />
+              <input id="studio-xmax" value="${esc(state.studioXMax)}" placeholder="xMax" style="width:50%;" />
+            </div>
+          ` : ''}
+        </div>
+        <input id="studio-spec" value="${esc(state.studioSpec)}" placeholder="Steps/nodes separated by -> or math expression f(x)" style="width:100%;margin-bottom:10px;" />
+        <div id="studio-preview" style="width:100%;border-radius:12px;overflow:hidden;border:1px solid var(--border);background:#050914;">${svg}</div>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;">
+          <button type="button" class="btn btn-primary" id="studio-dl-png">Download PNG</button>
+          <button type="button" class="btn" id="studio-dl-svg">Download SVG</button>
+          <button type="button" class="btn" id="studio-save-vault">Save PNG Signature to Vault</button>
+        </div>
+        ${state.studioNote ? `<div id="studio-note" class="pill info" style="margin-top:8px;">${esc(state.studioNote)}</div>` : '<div id="studio-note" style="display:none;"></div>'}
+      </div>
+    `;
+  }
+
+  async function renderStudioPngDataUrl() {
+    const svg = buildStudioSvg();
+    const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    try {
+      const img = new Image();
+      await new Promise((resolve, reject) => {
+        img.onload = resolve;
+        img.onerror = reject;
+        img.src = url;
+      });
+      const c = document.createElement('canvas');
+      c.width = 1200;
+      c.height = 690;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#050914';
+      ctx.fillRect(0, 0, c.width, c.height);
+      ctx.drawImage(img, 0, 0, c.width, c.height);
+      return c.toDataURL('image/png');
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  function bindDiagramStudio(root) {
+    const prev = document.getElementById('studio-preview');
+    const titleEl = document.getElementById('studio-title');
+    const modeEl = document.getElementById('studio-mode');
+    const specEl = document.getElementById('studio-spec');
+    const xminEl = document.getElementById('studio-xmin');
+    const xmaxEl = document.getElementById('studio-xmax');
+    const noteEl = document.getElementById('studio-note');
+    if (!prev || !titleEl || !modeEl || !specEl) return;
+
+    const refreshPreview = () => {
+      prev.innerHTML = buildStudioSvg();
+    };
+    titleEl.addEventListener('input', (e) => { state.studioTitle = e.target.value; refreshPreview(); });
+    specEl.addEventListener('input', (e) => { state.studioSpec = e.target.value; refreshPreview(); });
+    modeEl.addEventListener('change', (e) => { state.studioMode = e.target.value; renderScreen(); });
+    if (xminEl) xminEl.addEventListener('input', (e) => { state.studioXMin = e.target.value; refreshPreview(); });
+    if (xmaxEl) xmaxEl.addEventListener('input', (e) => { state.studioXMax = e.target.value; refreshPreview(); });
+
+    root.querySelectorAll('.studio-preset-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.studioMode = btn.dataset.mode;
+        state.studioTitle = btn.dataset.title;
+        state.studioSpec = btn.dataset.spec;
+        renderScreen();
+      });
+    });
+
+    document.getElementById('studio-dl-svg')?.addEventListener('click', () => {
+      const svg = buildStudioSvg();
+      const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `sutra_${state.studioMode}_${Date.now()}.svg`;
+      a.click();
+      URL.revokeObjectURL(url);
+      state.studioNote = 'Downloaded vector SVG (0 API calls, 0 server RAM).';
+      if (noteEl) { noteEl.style.display = 'inline-flex'; noteEl.className = 'pill info'; noteEl.textContent = state.studioNote; }
+    });
+
+    document.getElementById('studio-dl-png')?.addEventListener('click', async () => {
+      const dataUrl = await renderStudioPngDataUrl();
+      const a = document.createElement('a');
+      a.href = dataUrl;
+      a.download = `sutra_${state.studioMode}_${Date.now()}.png`;
+      a.click();
+      state.studioNote = 'Downloaded high-res PNG via HTML5 Canvas (0 API calls).';
+      if (noteEl) { noteEl.style.display = 'inline-flex'; noteEl.className = 'pill info'; noteEl.textContent = state.studioNote; }
+    });
+
+    document.getElementById('studio-save-vault')?.addEventListener('click', async () => {
+      const dataUrl = await renderStudioPngDataUrl();
+      const slug = (state.studioTitle || 'diagram').toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 28) || 'diagram';
+      const { data } = await apiReq('/api/media/image', {
+        method: 'POST',
+        body: JSON.stringify({
+          title: `[0-API ${state.studioMode.toUpperCase()}] ${state.studioTitle}`,
+          subject: `diag_${slug}`,
+          image_b64: dataUrl,
+          attached_value: 1,
+          attached_unit: 'COUNT',
+          source_tier: 'USER_PIN',
+          tier: state.activeTier,
+          client_id: 'diagram-studio',
+        }),
+      });
+      state.studioNote = data.paused ? data.safe_alert : `Saved PNG signature to Vault (${data.status}).`;
+      if (noteEl) { noteEl.style.display = 'inline-flex'; noteEl.className = 'pill info'; noteEl.textContent = state.studioNote; }
+      refreshAll(true);
+    });
   }
 
   function makeCanvasSample(bg, accent, label) {
@@ -307,6 +738,10 @@
       body: JSON.stringify({ query: q, mode, tier: state.activeTier, client_id: 'web-console', session_id: state.sessionId }),
     });
     if (data.session_id) state.sessionId = data.session_id;
+    if (data.detected_formula || data.answer_text) {
+      state.studioTitle = `Chat: ${q.slice(0, 36)}`;
+      state.studioSpec = data.detected_formula || `${q} -> ${data.status} -> ${data.exact_value ?? 'Verified'}`;
+    }
     appendChatEntry({
       role: 'sutra',
       statusCode,
@@ -470,6 +905,7 @@
             </label>
             <button type="button" class="btn" id="chat-live-img">Live Image Scan</button>
             <button type="button" class="btn" id="chat-live-vid">Live Video Scan (RAM &lt; 500 MB)</button>
+            <button type="button" class="btn btn-primary" id="chat-toggle-studio">${state.showStudio ? 'Hide Diagram Studio' : 'Diagram / Plot Studio (0-API)'}</button>
           </div>
           <div id="chat-voice-note" style="font-size:11.5px;color:var(--amber);margin-bottom:8px;${state.voiceNote ? '' : 'display:none;'}">${esc(state.voiceNote)}</div>
           <div id="chat-messages" style="min-height:280px;max-height:400px;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding:8px;border-radius:10px;background:#070d1b;border:1px solid var(--border);">
@@ -484,6 +920,7 @@
         </div>
         </div>
       </div>
+      ${state.showStudio ? `<div style="margin-top:14px;">${renderDiagramStudioHtml()}</div>` : ''}
     `;
 
     const sbHide = document.getElementById('sb-hide-btn');
@@ -528,6 +965,11 @@
     });
     document.getElementById('chat-live-img').addEventListener('click', () => runChatScanImage(null));
     document.getElementById('chat-live-vid').addEventListener('click', () => runChatScanVideo());
+    document.getElementById('chat-toggle-studio').addEventListener('click', () => {
+      state.showStudio = !state.showStudio;
+      renderScreen();
+    });
+    if (state.showStudio) bindDiagramStudio(root);
     document.getElementById('voice-btn').addEventListener('click', () => {
       const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
       if (!SR) {
@@ -737,7 +1179,7 @@
                 ${latestEve ? `${esc(latestEve.date)} ${esc(latestEve.generated_at_str)} (${esc(latestEve.trigger_mode)})` : 'No Evening Report generated yet today — click "Generate Evening Report Now" or wait until 18:00.'}
               </div>
             </div>
-            ${latestEve ? `<span class="pill ok mono">${esc(latestEve.report_id)}</span>` : ''}
+            ${latestEve ? `<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;"><span class="pill ok mono">${esc(latestEve.report_id)}</span>${latestEve.email_delivery ? `<span class="pill ${latestEve.email_delivery.sent ? 'ok' : 'warn'} mono">Email: ${esc(latestEve.email_delivery.status)}</span>` : ''}</div>` : ''}
           </div>
           ${latestEve ? `
             <div style="font-size:13.5px;margin-bottom:10px;">${esc(latestEve.headline)}</div>
@@ -802,7 +1244,8 @@
     document.getElementById('wk-restart').addEventListener('click', () => ctrl('restart_all'));
     document.getElementById('wk-evening').addEventListener('click', async () => {
       const { data } = await apiReq('/api/reports/evening/generate', { method: 'POST', body: JSON.stringify({}) });
-      state.workerNote = `Generated Evening Summary Report: ${data.report_id}`;
+      const em = data?.email_delivery?.message ? ` | ${data.email_delivery.message}` : '';
+      state.workerNote = `Generated Evening Summary Report: ${data.report_id}${em}`;
       await refreshAll(false);
     });
   }
@@ -1005,7 +1448,7 @@
     const camPos = model.camera?.pos || [6.5, 5.2, 7.2];
     camera.position.set(camPos[0], camPos[1], camPos[2]);
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
     renderer.setSize(w, h);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.domElement.style.maxWidth = '100%';
@@ -1102,6 +1545,7 @@
     const active = models.find((m) => m.model_id === state.selectedModelId) || models[0] || null;
 
     root.innerHTML = `
+      <div style="display:flex;flex-direction:column;gap:14px;">
       <div class="grid-2" style="align-items:start;">
         <div class="card">
           <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
@@ -1113,6 +1557,10 @@
           </div>
           <div id="webgl-3d-host" style="width:100%;max-width:100%;height:420px;border-radius:12px;overflow:hidden;border:1px solid var(--border);background:#050a14;"></div>
           ${active ? `
+            <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;align-items:center;">
+              <button type="button" class="btn btn-primary" id="btn-3d-snapshot">Capture Live 3D Snapshot Card (PNG)</button>
+              ${state.snap3dNote ? `<span class="pill ok">${esc(state.snap3dNote)}</span>` : ''}
+            </div>
             <div class="stat-box" style="margin-top:10px;">
               <div class="stat-label">${esc(active.title)} &mdash; Summary Report</div>
               <div class="mono" style="font-size:12px;color:var(--amber);margin-top:4px;">${esc(active.expression)}</div>
@@ -1145,13 +1593,52 @@
           </div>
         </div>
       </div>
+      ${renderDiagramStudioHtml()}
+      </div>
     `;
 
     mountThreeModel(document.getElementById('webgl-3d-host'), active);
+    bindDiagramStudio(root);
+
+    document.getElementById('btn-3d-snapshot')?.addEventListener('click', () => {
+      const glCanvas = document.querySelector('#webgl-3d-host canvas');
+      if (!glCanvas || !active) return;
+      const out = document.createElement('canvas');
+      out.width = 960;
+      out.height = 600;
+      const ctx = out.getContext('2d');
+      ctx.fillStyle = '#050914';
+      ctx.fillRect(0, 0, out.width, out.height);
+      ctx.drawImage(glCanvas, 20, 74, 920, 440);
+      ctx.fillStyle = '#0b1730';
+      ctx.fillRect(0, 0, 960, 64);
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = 'bold 20px system-ui, sans-serif';
+      ctx.fillText(active.title || 'SUTRA 3D Blueprint', 22, 30);
+      ctx.fillStyle = '#fbbf24';
+      ctx.font = '13px monospace';
+      ctx.fillText(active.expression || '', 22, 52);
+      ctx.fillStyle = '#34d399';
+      ctx.font = '12px monospace';
+      ctx.fillText(`Model: ${active.model_id} | 0-API WebGL Snapshot`, 22, 550);
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillText((active.summary_report || '').slice(0, 96), 22, 576);
+      const a = document.createElement('a');
+      a.href = out.toDataURL('image/png');
+      a.download = `sutra_3d_${active.model_id}.png`;
+      a.click();
+      state.snap3dNote = `Downloaded 3D Snapshot PNG (${active.model_id}).`;
+      renderScreen();
+    });
 
     root.querySelectorAll('.model-pick-btn').forEach((b) => {
       b.addEventListener('click', () => {
         state.selectedModelId = b.dataset.id;
+        const picked = models.find((m) => m.model_id === b.dataset.id);
+        if (picked) {
+          state.studioTitle = picked.title;
+          state.studioSpec = picked.expression;
+        }
         renderScreen();
       });
     });

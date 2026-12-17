@@ -60,9 +60,9 @@ NL_UNIT_SYNONYMS: dict[str, str] = {
     "amps": "AMP",
     "ampere": "AMP",
     "kelvin": "KELVIN",
-    "celsius": "KELVIN",
-    "degc": "KELVIN",
-    "c": "KELVIN",
+    "celsius": "CELSIUS",
+    "degc": "CELSIUS",
+    "c": "CELSIUS",
     "hz": "HZ",
     "hertz": "HZ",
     "m/s": "M_PER_S",
@@ -73,10 +73,11 @@ NL_UNIT_SYNONYMS: dict[str, str] = {
 }
 
 HINDI_FILLERS = frozenset({
-    "kya", "hai", "hain", "kitna", "kitni", "kitne", "batao", "bataye", "bataiye",
+    "kya", "hai", "hain", "kha", "kaha", "kahan", "kidhar", "kaun", "kon", "kab", "kaise",
+    "kitna", "kitni", "kitne", "batao", "bataye", "bataiye",
     "ka", "ki", "ke", "ko", "mein", "me", "par", "se", "aur", "and", "or",
-    "what", "is", "are", "the", "a", "an", "tell", "me", "please", "how", "much",
-    "many", "does", "do", "calculate", "compute", "find", "check", "verify",
+    "what", "where", "who", "when", "why", "is", "are", "the", "a", "an", "tell", "me",
+    "please", "how", "much", "many", "does", "do", "calculate", "compute", "find", "check", "verify",
     "agar", "if", "ho", "toh", "to", "karo", "nikaalo", "nikalo", "milega",
 })
 
@@ -146,7 +147,7 @@ class L6LightweightNLParser:
             )
 
         # Detect Hinglish/Hindi style so final natural response speaks the user's language cleanly
-        hi_markers = ("kya", "kitna", "kitni", "batao", "ka", "ki", "ke", "aur", "guna", "jodo", "ghatao", "bhaag", "yaad", "rakho", "gati", "taqat", "garmi", "rupaye")
+        hi_markers = ("kya", "kha", "kaha", "kahan", "kidhar", "kitna", "kitni", "batao", "ka", "ki", "ke", "aur", "guna", "jodo", "ghatao", "bhaag", "yaad", "rakho", "gati", "taqat", "garmi", "rupaye")
         is_hi = any(re.search(rf"\b{m}\b", lower) for m in hi_markers) or ("₹" in raw)
         lang_style = "HI_HINGLISH" if is_hi else "EN"
 

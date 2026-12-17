@@ -241,7 +241,7 @@ class SutraCorpRuntime:
             return 200, {"status": "RESUMED", "workers": self.workers.snapshot()}
         return 400, {"status": "BAD_ACTION"}
 
-    def handle_evening_report_generate(self, trigger_mode: str = "MANUAL_ON_DEMAND") -> dict[str, Any]:
+    def handle_evening_report_generate(self, trigger_mode: str = "MANUAL_ON_DEMAND", send_email: bool = True) -> dict[str, Any]:
         wd = self.watchdog.check_now()
         wk = self.workers.snapshot()
         return generate_evening_report(
@@ -249,6 +249,7 @@ class SutraCorpRuntime:
             workers_snapshot=wk,
             watchdog_snapshot=wd,
             trigger_mode=trigger_mode,
+            send_email=send_email,
         )
 
     def get_evening_reports(self) -> dict[str, Any]:
@@ -264,7 +265,7 @@ class SutraCorpRuntime:
         with self.vault.lock:
             rep = self.vault.evening_reports[-1] if self.vault.evening_reports else None
         if rep is None:
-            rep = self.handle_evening_report_generate(trigger_mode="EXPORT_ON_DEMAND")
+            rep = self.handle_evening_report_generate(trigger_mode="EXPORT_ON_DEMAND", send_email=False)
         if fmt.lower() in ("md", "markdown"):
             return "text/markdown; charset=utf-8", render_evening_report_markdown(rep)
         import json

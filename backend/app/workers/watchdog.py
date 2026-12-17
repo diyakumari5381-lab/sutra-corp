@@ -17,6 +17,7 @@ from app.config import (
     WATCHDOG_MAX_LATENCY_MS,
     WATCHDOG_MAX_RAM_MB,
     WATCHDOG_MAX_THERMAL_C,
+    WORKER_MAX_RAM_MB,
 )
 from app.core.boss_engine import BossEngine
 from app.workers.background_workers import BackgroundCompanyWorkers
@@ -141,10 +142,14 @@ class WatchdogMonitor:
         self.thermal_c = round(30.0 + load_w * 4.4 * 0.62, 2)
 
         restarted_here: list[str] = []
+        threads_active = bool(self.workers._threads)
+        stale_limit_s = max(60.0, WATCHDOG_INTERVAL_S * 15.0)
         for name, w in self.workers.workers.items():
-            stale = (now - w.last_heartbeat) > max(15.0, WATCHDOG_INTERVAL_S * 4.0)
+            stale = threads_active and ((now - w.last_heartbeat) > stale_limit_s)
             thread_dead = (name in self.workers._threads) and (not self.workers._threads[name].is_alive())
-            if w.crashed_flag or w.status == "CRASHED" or (not self.workers._paused and (stale or thread_dead)):
+            explicit_crash = w.crashed_flag or w.status == "CRASHED"
+            # Under healthy RAM (< 350 MB), never enter unnecessary restart loops for running workers
+            if explicit_crash or (not self.workers._paused and (thread_dead or (stale and rss_mb >= WORKER_MAX_RAM_MB))):
                 self.workers.restart_worker(name)
                 self.total_restarts += 1
                 restarted_here.append(name)
@@ -157,7 +162,10 @@ class WatchdogMonitor:
                 )
 
         health_status = "HEALTHY"
-        if rss_mb > WATCHDOG_MAX_RAM_MB or lat_ms > WATCHDOG_MAX_LATENCY_MS or self.thermal_c >= WATCHDOG_MAX_THERMAL_C:
+        if rss_mb >= WORKER_MAX_RAM_MB:
+            if rss_mb > WATCHDOG_MAX_RAM_MB or lat_ms > WATCHDOG_MAX_LATENCY_MS or self.thermal_c >= WATCHDOG_MAX_THERMAL_C:
+                health_status = "WARNING_SHEDDING"
+        elif self.thermal_c >= WATCHDOG_MAX_THERMAL_C:
             health_status = "WARNING_SHEDDING"
 
         self.events = self.events[-40:]
@@ -195,6 +203,7 @@ class WatchdogMonitor:
                     workers_snapshot=self.workers.snapshot(),
                     watchdog_snapshot=snap,
                     trigger_mode="AUTO_18_00_SCHEDULE",
+                    send_email=True,
                 )
         return snap
 

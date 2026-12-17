@@ -22,7 +22,8 @@ export default function WatchdogDashboard({ workersData, eveningData, activeTier
 
   async function generateEveningNow() {
     const { data } = await api.generateEveningReport();
-    setNotice(`Generated Evening Report: ${data.report_id}`);
+    const em = data?.email_delivery?.message ? ` | ${data.email_delivery.message}` : '';
+    setNotice(`Generated Evening Report: ${data.report_id}${em}`);
     onRefresh();
   }
 
@@ -67,7 +68,16 @@ export default function WatchdogDashboard({ workersData, eveningData, activeTier
               {latestEve ? `${latestEve.date} ${latestEve.generated_at_str} (${latestEve.trigger_mode})` : 'No Evening Report generated yet today — click "Generate Evening Report Now" or wait until 18:00.'}
             </div>
           </div>
-          {latestEve && <span className="pill ok mono">{latestEve.report_id}</span>}
+          {latestEve && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+              <span className="pill ok mono">{latestEve.report_id}</span>
+              {latestEve.email_delivery && (
+                <span className={`pill ${latestEve.email_delivery.sent ? 'ok' : 'warn'} mono`}>
+                  Email: {latestEve.email_delivery.status}
+                </span>
+              )}
+            </div>
+          )}
         </div>
         {latestEve && (
           <>

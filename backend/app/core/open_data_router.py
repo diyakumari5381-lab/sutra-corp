@@ -61,9 +61,10 @@ _WMO_WEATHER_CODES: dict[int, str] = {
 
 _QUESTION_NOISE_RE = re.compile(
     r"\b(?:what|is|are|was|were|the|of|in|on|at|to|for|about|tell|me|explain|define|"
-    r"who|where|when|why|how|which|does|do|kya|kaha|kahan|kha|kidhar|kaun|kon|kab|kaise|"
+    r"who|where|when|why|how|which|does|do|located|situated|"
+    r"kya|kaha|kahan|kha|kidhar|kaun|kon|kab|kaise|"
     r"kitna|kitni|kitne|batao|bataiye|bataye|ke|ki|ka|ko|se|mein|me|hai|hain|hota|hoti|"
-    r"kehte|bolte|jankari|meaning|formula|weight|capital|population|location|weather|mausam|temperature|taapman)\b",
+    r"kehte|bolte|jankari|meaning|formula|weight|capital|population|location|weather|mausam|temperature|temp|taapman|tapman)\b",
     re.IGNORECASE,
 )
 
@@ -171,7 +172,7 @@ def is_weather_query(query: str) -> bool:
     lower = query.lower()
     return any(
         re.search(rf"\b{w}\b", lower)
-        for w in ("weather", "mausam", "temperature", "taapman", "tapman", "forecast", "barish", "humidity")
+        for w in ("weather", "mausam", "temperature", "temp", "taapman", "tapman", "forecast", "barish", "humidity")
     )
 
 
@@ -227,7 +228,7 @@ def resolve_open_meteo_weather(query: str, vault: Any, solver: Any) -> dict[str,
             vault=vault,
             subject=subj,
             value=f"{temp_c:.1f}",
-            unit="KELVIN",
+            unit="CELSIUS",
             source_tier="VERIFIED_FEED",
             summary=f"Open-Meteo live weather for {loc_label}: {temp_c:.1f} C, {cond}, humidity {humidity:.0f}%, wind {wind_kmh:.1f} km/h",
         )
@@ -249,7 +250,7 @@ def resolve_open_meteo_weather(query: str, vault: Any, solver: Any) -> dict[str,
         "answer_text": answer,
         "exact_value": f"{temp_c:.1f}",
         "fp64_value": temp_c,
-        "unit": "KELVIN",
+        "unit": "CELSIUS",
         "source_label": "Open-Meteo Live API (Free, No Key)",
         "external_api_calls": 1,
         "details": {
@@ -270,6 +271,7 @@ def fuzzy_vault_lookup(vault: Any, query: str) -> dict[str, Any] | None:
     q_words = {w for w in re.findall(r"[a-z0-9]+", topic) if len(w) >= 2}
     if not topic_slug:
         return None
+    wx_query = is_weather_query(query)
 
     best_node = None
     best_score = 0.0
@@ -277,15 +279,18 @@ def fuzzy_vault_lookup(vault: Any, query: str) -> dict[str, Any] | None:
         if int(vault.active_mask[int(nid_str)]) != 1:
             continue
         k = meta.get("key", "")
-        k_clean = k.replace("_", " ")
+        if k.startswith("weather_") and not wx_query:
+            continue
+        k_stripped = re.sub(r"^(?:wiki|wd)_", "", k)
+        k_clean = k_stripped.replace("_", " ")
         ratio = difflib.SequenceMatcher(None, topic, k_clean).ratio()
-        k_words = {w for w in k.split("_") if len(w) >= 2}
+        k_words = {w for w in k_stripped.split("_") if len(w) >= 2}
         s_words = set(re.findall(r"[a-z0-9]+", meta.get("summary", "").lower()))
 
         word_overlap = len(q_words & (k_words | s_words)) / max(1, len(q_words))
         key_cov = len(q_words & k_words) / max(1, len(k_words))
         score = max(ratio, word_overlap * 0.75 + key_cov * 0.4)
-        if topic_slug == k or (len(topic_slug) >= 4 and topic_slug in k and key_cov >= 0.4):
+        if topic_slug == k or topic_slug == k_stripped or (len(topic_slug) >= 4 and topic_slug in k_words):
             score = max(score, 0.92)
         if score > best_score:
             best_score = score
@@ -328,19 +333,25 @@ def _try_pubchem(topic: str) -> dict[str, Any] | None:
 def _try_wikipedia(topic: str) -> dict[str, Any] | None:
     title_slug = urllib.parse.quote(topic.strip().replace(" ", "_"))
     data = _http_get_json(f"https://en.wikipedia.org/api/rest_v1/page/summary/{title_slug}", timeout=4.5)
-    if not data or not data.get("extract"):
+    if not data or not data.get("extract") or data.get("type") == "disambiguation":
         search_url = (
-            "https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&srlimit=1&srsearch="
+            "https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&srlimit=5&srsearch="
             + urllib.parse.quote(topic)
         )
         sr = _http_get_json(search_url, timeout=4.5)
         hits = ((sr or {}).get("query") or {}).get("search", [])
-        if hits:
-            hit_title = hits[0].get("title", "")
-            data = _http_get_json(
+        data = None
+        for h in hits:
+            hit_title = h.get("title", "")
+            if not hit_title:
+                continue
+            cand = _http_get_json(
                 f"https://en.wikipedia.org/api/rest_v1/page/summary/{urllib.parse.quote(hit_title.replace(' ', '_'))}",
                 timeout=4.5,
             )
+            if cand and cand.get("extract") and cand.get("type") != "disambiguation":
+                data = cand
+                break
     if not data or not data.get("extract") or data.get("type") == "disambiguation":
         return None
     title = str(data.get("title", topic))
@@ -364,27 +375,25 @@ def _try_wikipedia(topic: str) -> dict[str, Any] | None:
 
 def _try_wikidata(topic: str) -> dict[str, Any] | None:
     url = (
-        "https://www.wikidata.org/w/api.php?action=wbsearchentities&language=en&format=json&limit=1&search="
+        "https://www.wikidata.org/w/api.php?action=wbsearchentities&language=en&format=json&limit=4&search="
         + urllib.parse.quote(topic)
     )
     data = _http_get_json(url, timeout=4.5)
     hits = (data or {}).get("search", [])
-    if not hits:
-        return None
-    h = hits[0]
-    label = str(h.get("label", topic))
-    desc = str(h.get("description", "")).strip()
-    qid = str(h.get("id", "Q0"))
-    if not desc:
-        return None
-    return {
-        "subject": f"wd_{re.sub(r'[^a-z0-9]+', '_', label.lower()).strip('_')[:48]}",
-        "value": "1",
-        "unit": "COUNT",
-        "source": f"Wikidata ({qid})",
-        "summary": f"{label} ({qid}): {desc}",
-        "answer": f"**{label}** (`{qid}`, Verified via Wikidata -> stored in Vault): {desc}.",
-    }
+    for h in hits:
+        label = str(h.get("label", topic))
+        desc = str(h.get("description", "")).strip()
+        qid = str(h.get("id", "Q0"))
+        if desc and "disambiguation" not in desc.lower():
+            return {
+                "subject": f"wd_{re.sub(r'[^a-z0-9]+', '_', label.lower()).strip('_')[:48]}",
+                "value": "1",
+                "unit": "COUNT",
+                "source": f"Wikidata ({qid})",
+                "summary": f"{label} ({qid}): {desc}",
+                "answer": f"**{label}** (`{qid}`, Verified via Wikidata -> stored in Vault): {desc}.",
+            }
+    return None
 
 
 def _try_arxiv(topic: str) -> dict[str, Any] | None:

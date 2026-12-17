@@ -17,7 +17,7 @@ from app.core.exact_si8 import (
     unit_to_id,
     xor_unit_check,
 )
-from app.core.open_data_router import fuzzy_vault_lookup
+from app.core.open_data_router import fuzzy_vault_lookup, is_weather_query
 from app.core.receptor import ReceptorOutput
 from app.core.vault_router import TRUST_TIER_WEIGHTS, MemoryMappedVaultRouter
 
@@ -389,10 +389,12 @@ class DependencyLogicSolver:
 
         # Bitmask elimination over candidates: require strict concept alignment (prevent single-word false positives)
         _stop = {
-            "what", "is", "are", "the", "of", "in", "on", "at", "for", "to", "a", "an", "and", "or",
+            "what", "where", "who", "when", "why", "is", "are", "the", "of", "in", "on", "at", "for", "to", "a", "an", "and", "or",
             "ki", "ka", "ke", "ko", "se", "me", "mein", "hai", "hain", "ho", "hota", "hoti",
-            "kitna", "kitni", "kya", "batao", "how", "much", "many", "value", "find", "tell", "give", "aur",
+            "kha", "kaha", "kahan", "kidhar", "kaun", "kon", "kab", "kaise",
+            "kitna", "kitni", "kya", "batao", "bataiye", "how", "much", "many", "value", "find", "tell", "give", "aur",
         }
+        wx_query = is_weather_query(receptor.raw_query)
         terms: set[str] = set()
         for t in receptor.concept_terms:
             terms.add(t)
@@ -412,11 +414,15 @@ class DependencyLogicSolver:
         for nid in cand_ids:
             meta = vault.nodes_meta.get(str(nid), {})
             raw_key = meta.get("key", "")
-            key_subwords = {sub for sub in raw_key.split("_") if len(sub) >= 2}
-            key_words = key_subwords | ({raw_key} if raw_key else set())
+            if raw_key.startswith("weather_") and not wx_query:
+                eliminated += 1
+                continue
+            stripped_key = re.sub(r"^(?:wiki|wd)_", "", raw_key)
+            key_subwords = {sub for sub in stripped_key.split("_") if len(sub) >= 2}
+            key_words = key_subwords | ({raw_key, stripped_key} if raw_key else set())
             summary_words = set(re.sub(r"[^a-z0-9]+", " ", meta.get("summary", "").lower()).split())
 
-            exact_key_hit = bool(raw_key and (raw_key in terms or raw_key in l6_hints))
+            exact_key_hit = bool(raw_key and (raw_key in terms or stripped_key in terms or raw_key in l6_hints))
             key_hits = len(terms & key_subwords)
             all_hits = len(terms & (key_words | summary_words))
 

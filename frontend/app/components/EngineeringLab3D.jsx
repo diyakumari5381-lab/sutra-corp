@@ -2,11 +2,13 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api';
+import ZeroApiDiagramStudio from './ZeroApiDiagramStudio';
 
 export default function EngineeringLab3D({ models, activeTier, onRefresh }) {
   const [selectedId, setSelectedId] = useState(models?.[0]?.model_id || null);
   const [title, setTitle] = useState('Custom Ohm + Power Harmonic Core');
   const [expr, setExpr] = useState('P = V * I * sin(omega * t)');
+  const [snapNote, setSnapNote] = useState('');
   const hostRef = useRef(null);
 
   const activeModel = models.find((m) => m.model_id === selectedId) || models[0] || null;
@@ -34,7 +36,7 @@ export default function EngineeringLab3D({ models, activeTier, onRefresh }) {
     const camPos = activeModel.camera?.pos || [6.5, 5.2, 7.2];
     camera.position.set(camPos[0], camPos[1], camPos[2]);
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
     renderer.setSize(w, h);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     host.appendChild(renderer.domElement);
@@ -144,7 +146,38 @@ export default function EngineeringLab3D({ models, activeTier, onRefresh }) {
     onRefresh();
   }
 
+  function captureWebglSnapshot() {
+    const glCanvas = hostRef.current?.querySelector('canvas');
+    if (!glCanvas || !activeModel) return;
+    const out = document.createElement('canvas');
+    out.width = 960;
+    out.height = 600;
+    const ctx = out.getContext('2d');
+    ctx.fillStyle = '#050914';
+    ctx.fillRect(0, 0, out.width, out.height);
+    ctx.drawImage(glCanvas, 20, 74, 920, 440);
+    ctx.fillStyle = '#0b1730';
+    ctx.fillRect(0, 0, 960, 64);
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = 'bold 20px system-ui, sans-serif';
+    ctx.fillText(activeModel.title || 'SUTRA 3D Blueprint', 22, 30);
+    ctx.fillStyle = '#fbbf24';
+    ctx.font = '13px monospace';
+    ctx.fillText(activeModel.expression || '', 22, 52);
+    ctx.fillStyle = '#34d399';
+    ctx.font = '12px monospace';
+    ctx.fillText(`Model: ${activeModel.model_id} | 0-API WebGL Snapshot`, 22, 550);
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillText((activeModel.summary_report || '').slice(0, 96), 22, 576);
+    const a = document.createElement('a');
+    a.href = out.toDataURL('image/png');
+    a.download = `sutra_3d_${activeModel.model_id}.png`;
+    a.click();
+    setSnapNote(`Downloaded 3D Snapshot PNG (${activeModel.model_id}).`);
+  }
+
   return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
     <div className="grid-2" style={{ alignItems: 'start' }}>
       <div className="card">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
@@ -168,6 +201,15 @@ export default function EngineeringLab3D({ models, activeTier, onRefresh }) {
             background: '#050a14',
           }}
         />
+
+        {activeModel && (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 10, alignItems: 'center' }}>
+            <button type="button" className="btn btn-primary" onClick={captureWebglSnapshot}>
+              Capture Live 3D Snapshot Card (PNG)
+            </button>
+            {snapNote && <span className="pill ok">{snapNote}</span>}
+          </div>
+        )}
 
         {activeModel && (
           <div className="stat-box" style={{ marginTop: 10 }}>
@@ -216,6 +258,14 @@ export default function EngineeringLab3D({ models, activeTier, onRefresh }) {
           ))}
         </div>
       </div>
+    </div>
+
+    <ZeroApiDiagramStudio
+      defaultTitle={activeModel?.title || title}
+      defaultSpec={activeModel?.expression || expr}
+      activeTier={activeTier}
+      onVaultSaved={onRefresh}
+    />
     </div>
   );
 }
